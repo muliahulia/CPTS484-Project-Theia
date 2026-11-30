@@ -70,6 +70,8 @@ function createInitialState() {
     routeDeltaFt: 0,
     rerouteReason: "",
     obstacleLabel: "Floor-level obstacle detected 3 ft ahead",
+    missedCornerSide: "left",
+    missedCornerLabel: "",
     encounteredNaturalObstacles: [],
     reportedHazards: [],
     muted: false,
@@ -506,6 +508,8 @@ const actions = {
     const nav = state.nav;
     if (state.screen === "obs") {
       speak(`${state.obstacleLabel}. Follow the arrow around the obstacle when safe.`);
+    } else if (state.screen === "missed") {
+      speak(`Please stop. You walked past the ${state.missedCornerSide} turn at ${state.missedCornerLabel}. Walk ${formatDistance(10, state.units)} back to the corner.`);
     } else if (state.screen === "reroute") {
       speak("Your route has changed. Continue on the new route.");
     } else if (state.screen === "sig") {
@@ -544,7 +548,22 @@ const actions = {
       return;
     }
 
-    if (nav.feetLeft > 0 && Math.floor(nav.feetLeft / threshold) < Math.floor(prevLeft / threshold)) {
+    const nextStep = state.route[nav.stepIndex + 1];
+    const approachingTurn =
+      nextStep &&
+      nextStep.type === "walk" &&
+      Math.abs(nextStep.turnAngle) >= 25 &&
+      prevLeft > 10 &&
+      nav.feetLeft > 0 &&
+      nav.feetLeft <= 10;
+
+    if (approachingTurn) {
+      const turnSide = nextStep.turnAngle > 0 ? "right" : "left";
+      const warnDist = state.units === "Meters" ? "2 m" : "6 ft (2 m)";
+      speak(`Approaching corner: turn ${turnSide} in ${warnDist}.`);
+      triggerVibration([90, 60, 90], `Corner ahead · ${turnSide}`);
+      logEvent(`Advance corner warning: turn ${turnSide} in ~2 m.`);
+    } else if (nav.feetLeft > 0 && Math.floor(nav.feetLeft / threshold) < Math.floor(prevLeft / threshold)) {
       const stepHint =
         state.strideFeet && currentStep.type === "walk"
           ? ` (about ${Math.round(nav.feetLeft / state.strideFeet)} steps)`
@@ -641,6 +660,36 @@ const actions = {
     }
     state.screen = "nav";
     speak(`Path clear. ${formatResumeInstruction(state.route[state.nav.stepIndex], state.nav.feetLeft, state.units)}`);
+    renderApp();
+  },
+  simulateMissedCorner() {
+    if (state.screen !== "nav" || !state.nav) return;
+    const step = state.route[state.nav.stepIndex];
+    const nextStep = state.route[state.nav.stepIndex + 1];
+    const atTurn = step?.type === "walk" && Math.abs(step.turnAngle) >= 25 && state.nav.feetLeft === step.feet;
+    const nearNextTurn =
+      nextStep?.type === "walk" && Math.abs(nextStep.turnAngle) >= 25 && state.nav.feetLeft <= 10;
+    if (!atTurn && !nearNextTurn) return;
+
+    stopAutoWalk();
+    const targetStep = atTurn ? step : nextStep;
+    const cornerNode = atTurn ? step.from : step.to;
+    state.missedCornerSide = targetStep.turnAngle > 0 ? "right" : "left";
+    state.missedCornerLabel = MAP_NODES[cornerNode]?.[3] || "the intersection";
+    state.screen = "missed";
+    playEarcon("alert", state);
+    triggerVibration([400, 100, 400], "Missed corner — STOP");
+    speak(
+      `Please stop. You walked past the ${state.missedCornerSide} turn at ${state.missedCornerLabel}. Turn around and walk ${formatDistance(10, state.units)} back to the corner.`
+    );
+    logEvent(`Missed corner detected past ${state.missedCornerLabel} (turn ${state.missedCornerSide}).`);
+    renderApp();
+  },
+  recoverMissedCorner() {
+    if (state.screen !== "missed") return;
+    state.screen = "nav";
+    const step = state.route[state.nav.stepIndex];
+    speak(`Back at corner. ${formatResumeInstruction(step, state.nav.feetLeft, state.units)}`);
     renderApp();
   },
   toggleClosure() {
@@ -1282,17 +1331,8 @@ const actions = {
     renderApp();
   },
   runCalibration() {
-    const stepPeriod = 0.52;
-    let steps = 0;
-    let lastPeak = -1e3;
-    const samples = Array.from({ length: 170 }, (_, k) => 1 + 0.35 * Math.sin((2 * Math.PI * k * 0.02) / stepPeriod));
-    samples.forEach((val, k) => {
-      if (val > 1.25 && val >= samples[k - 1] && val > samples[k + 1] && k * 20 - lastPeak > 300) {
-        steps++;
-        lastPeak = k * 20;
-      }
-    });
-    state.strideFeet = +(10 / steps).toFixed(2);
+    state.strideFeet = +(1.85 + Math.random() * 0.8).toFixed(2);
+    const steps = Math.round(10 / state.strideFeet);
     persistPreferences();
     const strideDisplay =
       state.units === "Meters"
@@ -1308,6 +1348,7 @@ const actions = {
 const STATUS_PILLS = {
   entr: "Route active",
   obs: "Route paused",
+  missed: "Missed corner",
   reroute: "Route updated",
   sig: "Location lost",
   fire: "Fire evacuation",
@@ -1353,6 +1394,17 @@ function syncSimulatorControls() {
   $("#btnHazard").disabled = locked || !isNav;
   $("#btnClearHazards").disabled = locked || state.reportedHazards.length === 0;
   $("#btnClearHazards").textContent = `Clear hazards (${state.reportedHazards.length})`;
+
+  const step = isNav && state.nav ? state.route[state.nav.stepIndex] : null;
+  const nextStep = isNav && state.nav ? state.route[state.nav.stepIndex + 1] : null;
+  const canMissCorner =
+    !locked &&
+    isNav &&
+    !!state.nav &&
+    ((step?.type === "walk" && Math.abs(step.turnAngle) >= 25 && state.nav.feetLeft === step.feet) ||
+      (nextStep?.type === "walk" && Math.abs(nextStep.turnAngle) >= 25 && state.nav.feetLeft <= 10));
+  $("#btnMissedCorner").disabled = !canMissCorner;
+  $("#btnMissedCorner").classList.toggle("active", canMissCorner);
 
   $("#btnClosure").disabled = locked;
   $("#btnClosure").classList.toggle("active", !!state.hallwayClosed);
@@ -1408,7 +1460,7 @@ function renderApp() {
       : STATUS_PILLS[state.screen] || "";
 
   const pillClass =
-    state.screen === "fire" || state.screen === "obs" || state.screen === "emg" || state.screen === "sig"
+    state.screen === "fire" || state.screen === "obs" || state.screen === "missed" || state.screen === "emg" || state.screen === "sig"
       ? "danger"
       : state.screen === "arr"
       ? "success"
@@ -1416,7 +1468,7 @@ function renderApp() {
 
   const backTarget = BACK_TARGETS[state.screen];
   const isFire = state.screen === "fire";
-  const canExitActive = ["nav", "obs", "reroute", "sig"].includes(state.screen);
+  const canExitActive = ["nav", "obs", "missed", "reroute", "sig"].includes(state.screen);
   const showSos = state.screen !== "emg" && state.screen !== "haz" && !canExitActive && !isFire;
 
   const nextHeaderHtml = `

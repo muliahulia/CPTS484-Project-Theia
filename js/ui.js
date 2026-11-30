@@ -463,6 +463,24 @@ export function renderScreen(state, locationLabel, animate = true) {
       </div>
     `,
 
+    missed: () => `
+      <div class="hero-icon-box danger">${ic("u_turn_left", "font-size:2em")}</div>
+      <h2 class="text-center">Please STOP</h2>
+      <div class="notice-banner danger" role="alert">
+        ${ic("warning", "color:#ef4444")}
+        <div style="flex:1">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+            <b>Missed Turn (${state.missedCornerSide || "corner"})</b>
+            <span class="status-pill danger">STOP</span>
+          </div>
+          <div>You walked past the corner at <b>${state.missedCornerLabel || "the intersection"}</b>. Turn around and walk ${formatDistance(10, state.units)} back to the corner.</div>
+        </div>
+      </div>
+      ${renderFloorMapSvg(state, true)}
+      <button class="btn-primary" data-action="recoverMissedCorner">${ic("check_circle")} Returned to Corner · Resume</button>
+      <button class="btn-secondary" data-action="repeatInstruction">${ic("replay")} Repeat Warning</button>
+    `,
+
     reroute: () => `
       <div class="eyebrow">Pathway Closure</div>
       <h2>Your route has changed</h2>
